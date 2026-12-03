@@ -1,0 +1,18 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio 15
+VisualStudioVersion = 15.0.28307.1682
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{BC8A1FFA-BEE3-4634-8014-F334798102B3}") = "mmo_sec_driver", "mmo_sec_driver.vcxproj", "{E4A290D0-D654-446A-BE82-69ED6E9C032B}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|ARM64 = Debug|ARM64
+		Release|ARM64 = Release|ARM64
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{E4A290D0-D654-446A-BE82-69ED6E9C032B}.Debug|ARM64.ActiveCfg = Debug|ARM64
+		{E4A290D0-D654-446A-BE82-69ED6E9C032B}.Debug|ARM64.Build.0 = Debug|ARM64
+		{E4A290D0-D654-446A-BE82-69ED6E9C032B}.Release|ARM64.ActiveCfg = Release|ARM64
+		{E4A290D0-D654-446A-BE82-69ED6E9C032B}.Release|ARM64.Build.0 = Release|ARM64
+	EndGlobalSection
+EndGlobal
