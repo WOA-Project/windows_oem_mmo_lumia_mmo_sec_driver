@@ -195,6 +195,7 @@ MMO_VARIABLE_COMMAND(0040221c,
                      MmoRequestBackend_0040e3b0)
 #undef MMO_VARIABLE_COMMAND
 
+/* 0x00401a34: label request; input bit 0x10&8 selects the extended label backend. */
 NTSTATUS
 MmoCommand_00401a34(WDFDEVICE Device,
                     PVOID Input,
@@ -245,6 +246,7 @@ MmoCommand_00401a34(WDFDEVICE Device,
     return Status;
 }
 
+/* 0x004022ac: one-byte query of the secure handshake state. */
 NTSTATUS
 MmoCommand_004022ac(WDFDEVICE Device,
                     PVOID Input,
@@ -270,6 +272,7 @@ MmoCommand_004022ac(WDFDEVICE Device,
     return Status;
 }
 
+/* 0x00402354: fixed driver version (21, 1078, "21.1078.417.212"). */
 NTSTATUS
 MmoCommand_00402354(WDFDEVICE Device,
                     PVOID Input,

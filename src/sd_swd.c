@@ -488,8 +488,6 @@ MmoFixedSwdStartup_00406f50(WDFDEVICE Device)
 {
     MMO_SHARED_MEMORY_CONTEXT *Shared = MmoGetSharedMemoryContext(Device);
     WCHAR Path[0x104];
-    UNICODE_STRING KeyName, ValueName;
-    WDFKEY Key;
     UCHAR *Packet = NULL;
     ULONG Physical, Primary, Enabled = 0, Flags = 0;
     NTSTATUS Status = (NTSTATUS)0xc0000225;
@@ -522,22 +520,9 @@ MmoFixedSwdStartup_00406f50(WDFDEVICE Device)
             }
         }
     }
-    RtlInitUnicodeString(
-        &KeyName, L"\\Registry\\Machine\\SYSTEM\\ControlSet001\\services\\QCCDI\\Parameters");
-    if (NT_SUCCESS(
-            WdfRegistryOpenKey(NULL, &KeyName, KEY_ALL_ACCESS, WDF_NO_OBJECT_ATTRIBUTES, &Key)))
-    {
-        RtlInitUnicodeString(&ValueName, L"SkipEbootFuseStatus");
-        (void)WdfRegistryAssignULong(Key, &ValueName, Enabled);
-        WdfRegistryClose(Key);
-    }
-    if (NT_SUCCESS(
-            WdfRegistryOpenKey(NULL, &KeyName, KEY_ALL_ACCESS, WDF_NO_OBJECT_ATTRIBUTES, &Key)))
-    {
-        RtlInitUnicodeString(&ValueName, L"CrashDumpDbgFlags");
-        (void)WdfRegistryAssignULong(Key, &ValueName, Flags);
-        WdfRegistryClose(Key);
-    }
+    /* Registry updates run on every path and never alter the returned status. */
+    MmoWriteQccdiParameter(L"SkipEbootFuseStatus", Enabled);
+    MmoWriteQccdiParameter(L"CrashDumpDbgFlags", Flags);
     MmoHalFree(Device, Packet);
     return Status;
 }

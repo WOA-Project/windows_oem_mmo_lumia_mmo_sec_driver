@@ -5,9 +5,11 @@
 
 #define MMO_IOCTL_FIRMWARE_SET                                                                     \
     CTL_CODE(MMO_IOCTL_DEVICE_TYPE, 0x92a, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define MMO_IOCTL_FIRMWARE_QUERY                                                                   \
+/* 0x9c4124a4: read a UEFI variable (input 100 bytes, output capacity + 11; 0x004091dc). */
+#define MMO_IOCTL_FIRMWARE_READ_VARIABLE                                                           \
     CTL_CODE(MMO_IOCTL_DEVICE_TYPE, 0x929, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define MMO_IOCTL_FIRMWARE_READ                                                                    \
+/* 0x9c4124bc: query a UEFI variable length (input 0x60 bytes, output 4; 0x00409144). */
+#define MMO_IOCTL_FIRMWARE_QUERY_LENGTH                                                            \
     CTL_CODE(MMO_IOCTL_DEVICE_TYPE, 0x92f, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define MMO_IOCTL_GET_LAST_RESULTS                                                                 \
     CTL_CODE(MMO_IOCTL_DEVICE_TYPE, 0x92c, METHOD_BUFFERED, FILE_ANY_ACCESS)
@@ -114,7 +116,7 @@ static const MMO_IOCTL_ROUTE MmoRoutes[] = {ROUTE(0x2404, 0x11, 4, 00408dc4),
                                             INPUT_ROUTE(0x2488, 0x138, 0x130, 0x137, 0040e780),
                                             ROUTE(0x248c, 300, 0, 0040e890),
                                             ROUTE(0x2490, 300, 4, 0040e928),
-                                            OUTPUT_ROUTE(0x2494, 0x130, 300, 8, 4, 0040e9f4),
+                                            OUTPUT_ROUTE(0x2494, 0x130, 300, 8, 1, 0040e9f4),
                                             INPUT_ROUTE(0x2498, 8, 0, 7, 0040622c),
                                             ROUTE(0x249c, 0, 0, 00401e88),
                                             ROUTE(0x24a0, 0, 0, 00414908),
@@ -321,9 +323,9 @@ MmoDispatchIoctl(WDFDEVICE Device,
     {
         return MmoFirmwareSetRequest(Request);
     }
-    if (Code == MMO_IOCTL_FIRMWARE_QUERY || Code == MMO_IOCTL_FIRMWARE_READ)
+    if (Code == MMO_IOCTL_FIRMWARE_READ_VARIABLE || Code == MMO_IOCTL_FIRMWARE_QUERY_LENGTH)
     {
-        return MmoFirmwareRequest(Request, Code == MMO_IOCTL_FIRMWARE_QUERY);
+        return MmoFirmwareRequest(Request, Code == MMO_IOCTL_FIRMWARE_READ_VARIABLE);
     }
     if (Code == MMO_IOCTL_GET_LAST_RESULTS)
     {

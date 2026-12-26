@@ -69,9 +69,15 @@ MmoDriverCleanup(WDFOBJECT Object)
 /*++
 Routine Description:
     Creates the NokiaSec device/interface and configures the original
-    sequential default queue with WdfUseDefault power management. Shutdown,
-    work-item, and notification setup occur before queue creation, preserving
-    the recovered ordering and its failure exits.
+    sequential default queue with WdfUseDefault power management. Shutdown
+    registration and work-item setup occur before queue creation, matching
+    0x0040e090 and its failure exits.
+
+    Recovery deviation: the notification context is also created here. The
+    original creates it only from the startup worker (0x004124e4 in the
+    0x00405c04 table), so a caller-context IOCTL that arrived before the
+    worker ran would dereference a missing context. Creating it early makes
+    the worker's later call a no-op (STATUS_OBJECT_NAME_EXISTS -> success).
 
 Arguments:
     Driver - framework driver handle; unused by this callback.

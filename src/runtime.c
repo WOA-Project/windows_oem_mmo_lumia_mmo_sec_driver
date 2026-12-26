@@ -16,6 +16,7 @@ MmoOpenSettings(WDFKEY *Key)
                                 WDF_NO_OBJECT_ATTRIBUTES, Key);
 }
 
+/* 0x004170e0: load or create the Debug setting (log rotation omitted). */
 NTSTATUS
 MmoInitializeGlobalState_004170e0(VOID)
 {
@@ -41,6 +42,7 @@ MmoInitializeGlobalState_004170e0(VOID)
     return Status;
 }
 
+/* 0x00410180: copy the last status/primary/secondary results. */
 NTSTATUS
 MmoReadLastResults_00410180(ULONG Results[3])
 {
@@ -50,6 +52,7 @@ MmoReadLastResults_00410180(ULONG Results[3])
     return STATUS_SUCCESS;
 }
 
+/* 0x004100f0: persist Debug; flags 1 and 2 together are unsupported. */
 NTSTATUS
 MmoSetDebug_004100f0(const ULONG *Value)
 {

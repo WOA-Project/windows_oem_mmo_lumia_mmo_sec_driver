@@ -66,6 +66,7 @@ MmoRegisterInterfaceNotification(WDFDEVICE Device,
         Callback, NotificationContext, NotificationEntry);
 }
 
+/* 0x00411758: allocate the SSM transport context and register for arrival. */
 NTSTATUS
 MmoSsmInitialize_00411758(WDFDEVICE Device)
 {
@@ -88,6 +89,7 @@ MmoSsmInitialize_00411758(WDFDEVICE Device)
                                             &Context->NotificationEntry);
 }
 
+/* 0x00411838: open the arrived SSM interface as a remote I/O target. */
 NTSTATUS
 MmoSsmOpenTarget_00411838(MMO_SSM_TRANSPORT_CONTEXT *Context,
                           PCUNICODE_STRING SymbolicLinkName)
@@ -125,6 +127,7 @@ MmoSsmOpenTarget_00411838(MMO_SSM_TRANSPORT_CONTEXT *Context,
     return Status;
 }
 
+/* 0x0041196c: synchronous internal IOCTL to the SSM target. */
 NTSTATUS
 MmoSsmSendInternalIoctl_0041196c(WDFDEVICE Device,
                                  ULONG IoctlCode,
@@ -165,6 +168,7 @@ MmoSsmInterfaceNotification_00411a50(PVOID NotificationStructure,
                                      Notification->SymbolicLinkName);
 }
 
+/* 0x004132cc: allocate the DiagCSI transport context and register for arrival. */
 NTSTATUS
 MmoDiagCsiInitialize_004132cc(WDFDEVICE Device)
 {
@@ -187,6 +191,7 @@ MmoDiagCsiInitialize_004132cc(WDFDEVICE Device)
                                             &Context->NotificationEntry);
 }
 
+/* 0x004133ac: open the arrived DiagCSI interface as a remote I/O target. */
 NTSTATUS
 MmoDiagCsiOpenTarget_004133ac(MMO_DIAGCSI_TRANSPORT_CONTEXT *Context,
                               PCUNICODE_STRING SymbolicLinkName)
@@ -223,6 +228,7 @@ MmoDiagCsiOpenTarget_004133ac(MMO_DIAGCSI_TRANSPORT_CONTEXT *Context,
     return Status;
 }
 
+/* 0x004134e0: synchronous IOCTL 0x568004 to the DiagCSI target. */
 NTSTATUS
 MmoDiagCsiSendIoctl_004134e0(WDFDEVICE Device,
                              PWDF_MEMORY_DESCRIPTOR InputBuffer,
@@ -262,6 +268,7 @@ MmoDiagCsiInterfaceNotification_004135c4(PVOID NotificationStructure,
                                          Notification->SymbolicLinkName);
 }
 
+/* 0x00414ef4: allocate the SCM transport context and register for arrival. */
 NTSTATUS
 MmoScmInitialize_00414ef4(WDFDEVICE Device)
 {
@@ -284,6 +291,7 @@ MmoScmInitialize_00414ef4(WDFDEVICE Device)
                                             &Context->NotificationEntry);
 }
 
+/* 0x00414fd4: open the arrived SCM interface as a remote I/O target. */
 NTSTATUS
 MmoScmOpenTarget_00414fd4(MMO_SCM_TRANSPORT_CONTEXT *Context,
                           PCUNICODE_STRING SymbolicLinkName)
@@ -320,6 +328,7 @@ MmoScmOpenTarget_00414fd4(MMO_SCM_TRANSPORT_CONTEXT *Context,
     return Status;
 }
 
+/* 0x00415108: synchronous IOCTL 0x568004 to the SCM target. */
 NTSTATUS
 MmoScmSendIoctl_00415108(WDFDEVICE Device,
                          PWDF_MEMORY_DESCRIPTOR InputBuffer,

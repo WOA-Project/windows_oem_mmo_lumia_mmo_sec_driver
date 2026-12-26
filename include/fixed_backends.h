@@ -76,6 +76,16 @@ typedef struct _MMO_FEATURES_CONTEXT
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(MMO_FEATURES_CONTEXT,
                                    MmoGetFeaturesContext);
 
+/*
+ * File-service context layout (ARM32 0x0040eea4): the DPP volume path
+ * (0x104 WCHARs) at +0x000, the EFIESP volume path at +0x208, and one ready
+ * byte per volume at +0x410 (DPP) and +0x411 (EFIESP).
+ */
+#define MMO_FILE_SERVICES_DPP_PATH 0x000
+#define MMO_FILE_SERVICES_EFIESP_PATH 0x208
+#define MMO_FILE_SERVICES_DPP_READY 0x410
+#define MMO_FILE_SERVICES_EFIESP_READY 0x411
+
 typedef struct _MMO_FILE_SERVICES_CONTEXT
 {
     /* Opaque recovered service state; known path bytes are accessed by offset. */
@@ -214,6 +224,9 @@ MmoFixedDeviceRegistry_004071d8(WDFDEVICE Device,
                                 PVOID Output);
 NTSTATUS
 MmoFixedSwdStartup_00406f50(WDFDEVICE Device);
+VOID
+MmoWriteQccdiParameter(const WCHAR *ValueName,
+                       ULONG Value);
 NTSTATUS
 MmoFixedEsnPrepare_0040f038(WDFDEVICE Device,
                             WCHAR *Buffer,
@@ -259,34 +272,7 @@ NTSTATUS
 MmoFixedSimlockTucSupport_0041023c(WDFDEVICE Device,
                                    MMO_SIMLOCK_TUC_CONTEXT *Context);
 
-#ifdef MMO_TEST_TYPED_CONTEXTS
-typedef NTSTATUS
-MMO_FIXED_UEFI_CALL(WDFDEVICE Device,
-                    MMO_FILE_SERVICES_CONTEXT *Context,
-                    PVOID Input,
-                    PVOID Output);
-MMO_FIXED_UEFI_CALL MmoFixedUefiRead_0040ed00;
-MMO_FIXED_UEFI_CALL MmoFixedUefiEnumerate_0040eaa8;
-MMO_FIXED_UEFI_CALL MmoFixedUefiWrite_0040f978;
-MMO_FIXED_UEFI_CALL MmoFixedUefiDelete_0040fab4;
-NTSTATUS
-MmoFixedUefiQuerySize_0040f5d4(WDFDEVICE Device,
-                               PULONG Bytes);
-NTSTATUS
-MmoFixedUefiGetValue_0040f838(WDFDEVICE Device,
-                              PVOID Input,
-                              PULONG Value);
-NTSTATUS
-MmoFixedUefiEnumerateFiles_0040eaa8(WDFDEVICE Device,
-                                    PULONG Bytes,
-                                    PULONG Count);
-NTSTATUS
-MmoFixedUefiQueryState_0040fbf0(WDFDEVICE Device,
-                                PULONG Value);
-NTSTATUS
-MmoFixedUefiCheckState_0040ed74(WDFDEVICE Device,
-                                PVOID Input);
-#else
+/* DPP/EFIESP file services implemented in file_services.c. */
 NTSTATUS
 MmoFixedUefiRead_0040ed00(const WCHAR *Base,
                           const WCHAR *Suffix,
@@ -295,6 +281,7 @@ MmoFixedUefiRead_0040ed00(const WCHAR *Base,
 NTSTATUS
 MmoFixedUefiEnumerate_0040eaa8(const WCHAR *Path,
                                PVOID Output,
+                               ULONG OutputCapacity,
                                PULONG Bytes,
                                PULONG Count);
 NTSTATUS
@@ -318,7 +305,6 @@ MmoFixedUefiQueryState_0040fbf0(const WCHAR *Path,
 NTSTATUS
 MmoFixedUefiCheckState_0040ed74(const WCHAR *Base,
                                 const WCHAR *RelativePath);
-#endif
 
 /* Existing operation-switch leaves recovered in fixed_commands.c. */
 VOID

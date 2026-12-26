@@ -30,6 +30,9 @@ typedef struct _MMO_SIMLOCK_WORK_CONTEXT
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(MMO_SIMLOCK_WORK_CONTEXT,
                                    MmoSimlockWorkContext);
 
+/* Relative 100-ns due time used by 0x00412cb4 for the first TUC tick. */
+#define MMO_SIMLOCK_TUC_FIRST_DUE_TIME (-36000000LL)
+
 static ULONG
 MmoPowerReadUlong(const UCHAR *Bytes)
 {
@@ -85,6 +88,7 @@ MmoPowerRead(WDFDEVICE Device,
     return Status;
 }
 
+/* 0x00406960: PA_OTP command 0x1e; returns length plus up to 8 bytes. */
 NTSTATUS
 MmoFixedPowerProtocol1_00406960(WDFDEVICE Device,
                                 PVOID Output,
@@ -123,6 +127,7 @@ MmoFixedPowerProtocol1_00406960(WDFDEVICE Device,
     return Status;
 }
 
+/* Merge step of 0x00411df8: combine the two raw version/bit reads. */
 NTSTATUS
 MmoFixedPowerMerge_00411df8(WDFDEVICE Device,
                             PVOID First,
@@ -213,6 +218,7 @@ MmoFixedPowerMerge_00411df8(WDFDEVICE Device,
     return STATUS_SUCCESS;
 }
 
+/* 0x00411df8: raw reads 0xf0000032/0xf0000035 merged into 12 bytes. */
 NTSTATUS
 MmoFixedPowerProtocol2_00411df8(WDFDEVICE Device,
                                 PVOID Output,
@@ -257,6 +263,10 @@ MmoSimlockCertificate_00407f3c(WDFDEVICE Device,
     {
         Status = MmoHalCheckAllocation(Device, Result);
     }
+    /*
+     * Recovery guard: the original hands InputBytes straight to memcpy_s
+     * (destination 0x400). Its only caller passes at most 0x400 bytes.
+     */
     if (NT_SUCCESS(Status) && InputBytes > 0x400)
     {
         Status = STATUS_BUFFER_TOO_SMALL;
@@ -305,6 +315,7 @@ MmoSimlockCertificate_00407f3c(WDFDEVICE Device,
     return Status;
 }
 
+/* Context cleanup: release the cached key and signature files. */
 VOID
 MmoSimlockDataCleanup(WDFOBJECT Object)
 {
@@ -331,15 +342,21 @@ MmoSimlockLoadFile(WDFDEVICE Device,
     PVOID Allocation;
     ULONG Length = 0, ReadBytes = 0;
     NTSTATUS Status;
+
+    /*
+     * Callers resolve the path with 0x0040f038 before 0x0040f470 checks the
+     * cache, so a path failure is reported even when the file is cached.
+     */
+    Status = MmoFixedEsnPrepare_0040f038(Device, Path, sizeof(Path), Relative);
+    if (!NT_SUCCESS(Status))
+    {
+        return Status;
+    }
     if (*Buffer != NULL)
     {
         return STATUS_SUCCESS;
     }
-    Status = MmoFixedEsnPrepare_0040f038(Device, Path, sizeof(Path), Relative);
-    if (NT_SUCCESS(Status))
-    {
-        Status = MmoFixedUefiQuerySize_0040f5d4(Path, &Length);
-    }
+    Status = MmoFixedUefiQuerySize_0040f5d4(Path, &Length);
     if (!NT_SUCCESS(Status))
     {
         return Status;
@@ -368,16 +385,18 @@ MmoSimlockLoadLock(WDFDEVICE Device,
     MMO_SIMLOCK_DATA_CONTEXT *Cache = MmoGetSimlockDataContext(Device);
     WCHAR Path[0x104];
     ULONG Physical = 0;
-    NTSTATUS Status;
+    NTSTATUS Status = STATUS_NOT_FOUND, PhysicalStatus;
     USHORT Length;
-    if (Shared->PageViews[3] == NULL)
+
+    /*
+     * 0x00407a38 reports STATUS_NOT_FOUND when the lock view is missing but
+     * still stores the cached length and the (zero) physical address.
+     */
+    if (Shared->PageViews[3] != NULL)
     {
-        return STATUS_INVALID_ADDRESS;
-    }
-    if (!Cache->LockLoaded)
-    {
-        Status = MmoFixedEsnPrepare_0040f038(Device, Path, sizeof(Path), L"\\MMO\\simlock\\lock");
-        if (NT_SUCCESS(Status))
+        if (!Cache->LockLoaded &&
+            NT_SUCCESS(MmoFixedEsnPrepare_0040f038(Device, Path, sizeof(Path),
+                                                   L"\\MMO\\simlock\\lock")))
         {
             Status = MmoFixedEsnEnvironment_0040f6f4(Path, NULL, Shared->PageViews[3], 0x1000,
                                                      &Cache->LockBytes);
@@ -388,14 +407,17 @@ MmoSimlockLoadLock(WDFDEVICE Device,
             }
             Cache->LockLoaded = TRUE;
         }
+        Status = STATUS_SUCCESS;
     }
     Length = (USHORT)Cache->LockBytes;
     RtlCopyMemory(Request + 0xbf4, &Length, sizeof(Length));
-    Status = MmoHalPhysical32(Shared->PageViews[3], &Physical);
-    if (NT_SUCCESS(Status))
+    /* Recovery guard: an address above 4 GiB cannot be encoded (ARM64 port). */
+    PhysicalStatus = MmoHalPhysical32(Shared->PageViews[3], &Physical);
+    if (!NT_SUCCESS(PhysicalStatus))
     {
-        MmoPowerWriteUlong(Request + 0xbf8, Physical);
+        return PhysicalStatus;
     }
+    MmoPowerWriteUlong(Request + 0xbf8, Physical);
     return Status;
 }
 
@@ -559,7 +581,8 @@ MmoSimlockNotifyThreshold(WDFDEVICE Device,
         if (Context->Handles[Index] != NULL && Context->Events[Index] != NULL &&
             Seconds <= Context->Values[Index])
         {
-            KeSetEvent(Context->Events[Index], IO_NO_INCREMENT, FALSE);
+            /* 0x00412a30 signals with priority increment 1 (EVENT_INCREMENT). */
+            KeSetEvent(Context->Events[Index], EVENT_INCREMENT, FALSE);
             Context->Values[Index] = 0;
         }
     }
@@ -611,6 +634,7 @@ MmoSimlockWork(WDFWORKITEM Work)
     Status = IoCallDriver(WdfDeviceWdmGetDeviceObject(Context->Device), Irp);
     if (Status == STATUS_PENDING)
     {
+        /* 0x0040364c returns the wait status; the IRP status is used here. */
         (void)KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
         Status = Io.Status;
     }
@@ -650,8 +674,10 @@ MmoSimlockStartTimer(WDFDEVICE Device)
         TimerConfig.AutomaticSerialization = TRUE;
         TimerConfig.TolerableDelay = 360000;
         WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&Attributes, MMO_SIMLOCK_TIMER_CONTEXT);
+        /* 0x00412b4c keeps both levels at InheritFromParent (DISPATCH timer). */
+        Attributes.ExecutionLevel = WdfExecutionLevelInheritFromParent;
+        Attributes.SynchronizationScope = WdfSynchronizationScopeInheritFromParent;
         Attributes.ParentObject = Device;
-        Attributes.ExecutionLevel = WdfExecutionLevelPassive;
         Status = WdfTimerCreate(&TimerConfig, &Attributes, &Context->Timer);
         if (!NT_SUCCESS(Status))
         {
@@ -662,8 +688,10 @@ MmoSimlockStartTimer(WDFDEVICE Device)
         TimerContext->WorkItem = NULL;
         WDF_WORKITEM_CONFIG_INIT(&WorkConfig, MmoSimlockWork);
         WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&Attributes, MMO_SIMLOCK_WORK_CONTEXT);
+        /* 0x00412e48: work item parented to the timer, levels inherited. */
+        Attributes.ExecutionLevel = WdfExecutionLevelInheritFromParent;
+        Attributes.SynchronizationScope = WdfSynchronizationScopeInheritFromParent;
         Attributes.ParentObject = Context->Timer;
-        Attributes.ExecutionLevel = WdfExecutionLevelPassive;
         Status = WdfWorkItemCreate(&WorkConfig, &Attributes, &TimerContext->WorkItem);
         if (!NT_SUCCESS(Status))
         {
@@ -675,7 +703,8 @@ MmoSimlockStartTimer(WDFDEVICE Device)
     }
     if (!Context->TimerActive)
     {
-        (void)WdfTimerStart(Context->Timer, -36000000000LL);
+        /* 0x00412cb4: first due time is -36,000,000 (3.6 s), then hourly. */
+        (void)WdfTimerStart(Context->Timer, MMO_SIMLOCK_TUC_FIRST_DUE_TIME);
         Context->TimerActive = 1;
     }
     return STATUS_SUCCESS;
@@ -793,6 +822,10 @@ MmoFixedSimlock_004080b4(WDFDEVICE Device,
     }
     else
     {
+        /*
+         * The original ignores the 0x00407c4c status. The only status acted on
+         * here is the ARM64 recovery guard for a physical address above 4 GiB.
+         */
         Status = MmoSimlockLoadDefaults(Device, Packet + 8);
         if (Status == STATUS_CONFLICTING_ADDRESSES)
         {
@@ -845,6 +878,10 @@ MmoFixedSimlock_004080b4(WDFDEVICE Device,
             NT_SUCCESS(MmoFixedEsnPrepare_0040f038(Device, Path, sizeof(Path),
                                                    L"\\MMO\\simlock\\unlock.bin")))
         {
+            /*
+             * 0x00407e40 writes the same 0x93 bytes with FILE_OVERWRITE_IF but
+             * without FILE_WRITE_THROUGH; the shared writer is reused here.
+             */
             (void)MmoFixedUefiWrite_0040f978(Path, 0x93, Packet + 0xc28, 1);
         }
         if (Operation == 0x0e && NT_SUCCESS(MmoFixedEsnPrepare_0040f038(

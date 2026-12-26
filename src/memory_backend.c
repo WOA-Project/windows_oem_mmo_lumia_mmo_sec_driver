@@ -18,6 +18,7 @@ MmoAllocateContiguous32(SIZE_T Bytes)
     return MmAllocateContiguousMemorySpecifyCache(Bytes, Lowest, Highest, Boundary, MmNonCached);
 }
 
+/* 0x0041235c: allocate and zero the shared-memory context. */
 NTSTATUS
 MmoInitializeSharedMemory_0041235c(WDFDEVICE Device)
 {
@@ -33,6 +34,7 @@ MmoInitializeSharedMemory_0041235c(WDFDEVICE Device)
     return Status;
 }
 
+/* 0x00407770: allocate arena and state backing, then register both. */
 NTSTATUS
 MmoAllocateSharedMemory_00407770(WDFDEVICE Device)
 {
@@ -66,6 +68,7 @@ MmoAllocateSharedMemory_00407770(WDFDEVICE Device)
     return MmoRegisterSharedMemory_0040787c(Device);
 }
 
+/* 0x0040787c: raw 0xf000002e registration of the page-aligned regions. */
 NTSTATUS
 MmoRegisterSharedMemory_0040787c(WDFDEVICE Device)
 {

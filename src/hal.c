@@ -86,6 +86,7 @@ MmoHalInitialize(WDFDEVICE Device)
     return Status;
 }
 
+/* Bind the contiguous arena backing to the HAL once; later attaches are rejected. */
 NTSTATUS
 MmoHalAttachSharedMemory(WDFDEVICE Device,
                          PVOID Backing,
@@ -109,6 +110,7 @@ MmoHalAttachSharedMemory(WDFDEVICE Device,
     return STATUS_SUCCESS;
 }
 
+/* 0x00403904 wrapper: arena allocation serialized by the allocation mutex. */
 PVOID
 MmoHalAllocate(WDFDEVICE Device,
                ULONG Bytes)
@@ -132,6 +134,7 @@ MmoHalAllocate(WDFDEVICE Device,
     return Allocation;
 }
 
+/* 0x004039d4 wrapper: return a chunk to the arena (NULL is ignored). */
 VOID
 MmoHalFree(WDFDEVICE Device,
            PVOID Allocation)
@@ -153,6 +156,7 @@ MmoHalFree(WDFDEVICE Device,
     }
 }
 
+/* 0x00403f10: allocation must be non-NULL and inside the arena payload range. */
 NTSTATUS
 MmoHalCheckAllocation(WDFDEVICE Device,
                       PVOID Allocation)
@@ -440,6 +444,7 @@ MmoHalReadRawValue(WDFDEVICE Device,
     return Status;
 }
 
+/* 0x004074e0/0x00407588/0x00407630: one-word raw secure reads by operation. */
 NTSTATUS
 MmoFixedValueAction_004074e0(WDFDEVICE Device,
                              PULONG Value)

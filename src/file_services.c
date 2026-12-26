@@ -20,6 +20,7 @@
 #define MMO_FILE_ACCESS_WRITE 0x40000000UL
 #define MMO_FILE_ACCESS_DELETE 0x00010000UL
 #define MMO_FILE_OPEN 1UL
+#define MMO_FILE_CREATE 2UL
 #define MMO_FILE_OPEN_IF 3UL
 #define MMO_FILE_OVERWRITE_IF 5UL
 #define MMO_FILE_DELETE_ON_CLOSE 0x00001000UL
@@ -27,11 +28,13 @@
 #define MMO_FILE_WRITE_THROUGH 0x00000002UL
 #define MMO_FILE_SYNCHRONOUS_IO_NONALERT 0x00000020UL
 #define MMO_FILE_SHARE_READ 0x00000001UL
+#define MMO_FILE_ATTRIBUTE_DIRECTORY 0x00000010UL
 #define MMO_FILE_ATTRIBUTE_NORMAL 0x00000080UL
 #define MMO_FILE_INFO_STANDARD 5UL
 #define MMO_FILE_INFO_FS_SIZE 3UL
 #define MMO_FILE_INFO_BOTH_DIRECTORY 3UL
 #define MMO_FILE_STATUS_UNSUCCESSFUL ((NTSTATUS)0xc0000001L)
+#define MMO_QCCDI_KEY_ACCESS 0x0002001fUL /* KEY_READ | KEY_WRITE, as in 0x004071d8 */
 #define MMO_MEMORY_SSM_DEVICE_TYPE 0xc351u
 #define MMO_MEMORY_SSM_IOCTL                                                                       \
     CTL_CODE(MMO_MEMORY_SSM_DEVICE_TYPE, 0x001, METHOD_BUFFERED, FILE_READ_ACCESS)
@@ -54,9 +57,11 @@
 #ifndef OBJ_CASE_INSENSITIVE
 #define OBJ_CASE_INSENSITIVE 0x00000040UL
 #endif
-#define MMO_FILE_ENUM_BUFFER_BYTES 0x1c50UL
+#define MMO_FILE_ENUM_BUFFER_BYTES 0x1000UL
 #define MMO_FILE_ENUM_RECORD_BYTES 0x134UL
 #define MMO_FILE_ENUM_NAME_BYTES 0x12cUL
+#define MMO_FILE_ENUM_NAME_CHARS (MMO_FILE_ENUM_NAME_BYTES / sizeof(WCHAR))
+#define MMO_FILE_BOTH_DIRECTORY_NAME_OFFSET 0x5eUL
 
 extern NTSTATUS NTAPI
 ZwQueryDirectoryFile(HANDLE FileHandle,
@@ -125,12 +130,13 @@ typedef struct _MMO_FILE_BOTH_DIRECTORY_INFORMATION
 } MMO_FILE_BOTH_DIRECTORY_INFORMATION;
 
 static NTSTATUS
-MmoFileOpen(const WCHAR *Path,
-            ULONG Access,
-            ULONG Share,
-            ULONG Disposition,
-            ULONG Options,
-            HANDLE *Handle)
+MmoFileOpenWithAttributes(const WCHAR *Path,
+                          ULONG Access,
+                          ULONG FileAttributes,
+                          ULONG Share,
+                          ULONG Disposition,
+                          ULONG Options,
+                          HANDLE *Handle)
 {
     UNICODE_STRING Name;
     OBJECT_ATTRIBUTES Attributes;
@@ -144,8 +150,20 @@ MmoFileOpen(const WCHAR *Path,
     RtlInitUnicodeString(&Name, Path);
     InitializeObjectAttributes(&Attributes, &Name, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL,
                                NULL);
-    return ZwCreateFile(Handle, Access, &Attributes, &IoStatus, NULL, MMO_FILE_ATTRIBUTE_NORMAL,
-                        Share, Disposition, Options, NULL, 0);
+    return ZwCreateFile(Handle, Access, &Attributes, &IoStatus, NULL, FileAttributes, Share,
+                        Disposition, Options, NULL, 0);
+}
+
+static NTSTATUS
+MmoFileOpen(const WCHAR *Path,
+            ULONG Access,
+            ULONG Share,
+            ULONG Disposition,
+            ULONG Options,
+            HANDLE *Handle)
+{
+    return MmoFileOpenWithAttributes(Path, Access, MMO_FILE_ATTRIBUTE_NORMAL, Share, Disposition,
+                                     Options, Handle);
 }
 
 static NTSTATUS
@@ -327,13 +345,21 @@ Exit:
     return Status;
 }
 
+/*++
+Routine Description:
+    Creates one directory (0x0040fb4c). The original uses FILE_CREATE and
+    treats STATUS_OBJECT_NAME_COLLISION (directory already present) as success.
+
+IRQL:
+    PASSIVE_LEVEL.
+--*/
 static NTSTATUS
 MmoFileEnsureDirectory(const WCHAR *Path)
 {
     HANDLE Handle;
     NTSTATUS Status;
 
-    Status = MmoFileOpen(Path, MMO_FILE_ACCESS_WRITE, 0, MMO_FILE_OPEN_IF, MMO_FILE_DIRECTORY_FILE,
+    Status = MmoFileOpen(Path, MMO_FILE_ACCESS_WRITE, 0, MMO_FILE_CREATE, MMO_FILE_DIRECTORY_FILE,
                          &Handle);
     if (Status == MMO_FILE_OBJECT_NAME_COLLISION)
     {
@@ -369,7 +395,8 @@ MmoFixedEsnPrepare_0040f038(WDFDEVICE Device,
         return MMO_FILE_INVALID_PARAMETER;
     }
     Context = MmoGetFileServicesContext(Device);
-    if (Context == NULL || (Context->Bytes[0x410] == 0 && Context->Bytes[0x411] == 0))
+    /* 0x0040f038 requires the DPP volume only; the EFIESP flag is not consulted. */
+    if (Context == NULL || Context->Bytes[MMO_FILE_SERVICES_DPP_READY] == 0)
     {
         return MMO_FILE_OBJECT_NAME_NOT_FOUND;
     }
@@ -497,15 +524,11 @@ MmoFixedUefiWrite_0040f978(const WCHAR *Path,
                            ULONG Mode)
 {
     HANDLE Handle;
-    LARGE_INTEGER Offset;
     IO_STATUS_BLOCK IoStatus;
     ULONG Access, Disposition;
     NTSTATUS Status;
 
-    if (Bytes == 0)
-    {
-        return MMO_FILE_INVALID_ADDRESS;
-    }
+    /* 0x0040f978 rejects only a NULL buffer; zero-length writes reach ZwWriteFile. */
     if (Buffer == NULL)
     {
         return MMO_FILE_INVALID_ADDRESS;
@@ -531,8 +554,8 @@ MmoFixedUefiWrite_0040f978(const WCHAR *Path,
     {
         return Status;
     }
-    Offset.QuadPart = 0;
-    Status = ZwWriteFile(Handle, NULL, NULL, NULL, &IoStatus, Buffer, Bytes, &Offset, NULL);
+    /* The original passes no ByteOffset; the synchronous handle starts at offset zero. */
+    Status = ZwWriteFile(Handle, NULL, NULL, NULL, &IoStatus, Buffer, Bytes, NULL, NULL);
     ZwClose(Handle);
     return Status;
 }
@@ -574,8 +597,9 @@ MmoFixedUefiQueryState_0040fbf0(const WCHAR *Path,
                                           MMO_FILE_INFO_FS_SIZE);
     if (NT_SUCCESS(Status))
     {
-        *Value = (ULONG)((ULONG)Information.TotalAllocationUnits.QuadPart *
-                         Information.SectorsPerAllocationUnit * Information.BytesPerSector);
+        /* Free bytes: low 32 bits of AvailableAllocationUnits, 32-bit product as in 0x0040fbf0. */
+        *Value = (ULONG)Information.AvailableAllocationUnits.QuadPart *
+                 Information.SectorsPerAllocationUnit * Information.BytesPerSector;
     }
     ZwClose(Handle);
     return Status;
@@ -607,10 +631,14 @@ MmoFixedUefiCheckState_0040ed74(const WCHAR *Base,
     }
     Path[BaseChars] = L'\0';
 
-    for (Index = 1;; ++Index)
+    /*
+     * Create each intermediate directory named before a backslash. The final
+     * component is the file itself and is not created (0x0040ed74 stops once
+     * no further separator remains).
+     */
+    for (Index = 1; RelativePath[Index] != L'\0'; ++Index)
     {
-        WCHAR Current = RelativePath[Index];
-        if (Current != L'\\' && Current != L'\0')
+        if (RelativePath[Index] != L'\\')
         {
             continue;
         }
@@ -629,55 +657,64 @@ MmoFixedUefiCheckState_0040ed74(const WCHAR *Base,
             }
         }
         ComponentStart = Index;
-        if (Current == L'\0')
-        {
-            break;
-        }
     }
     return STATUS_SUCCESS;
 }
 
 /*++
 Routine Description:
-    Enumerates directory entries into fixed 0x134-byte records: a bounded
-    UTF-16 name field, the low ULONG of EndOfFile, and FileAttributes. The
-    caller owns output storage; this routine reports the produced byte count
-    and record count when those pointers are supplied.
+    Enumerates one directory (0x0040eaa8) into fixed 0x134-byte records: a
+    NUL-terminated UTF-16 name field of 0x12c bytes, the low ULONG of
+    EndOfFile at +0x12c, and FileAttributes at +0x130.
+
+    The original issues a single FileBothDirectoryInformation query into a
+    0x1000-byte buffer (ReturnSingleEntry and RestartScan FALSE) and walks
+    every returned entry. Any query failure, including STATUS_NO_MORE_FILES
+    for an empty directory, is returned unchanged. A name of 0x96 or more
+    characters aborts with STATUS_BUFFER_OVERFLOW.
+
+    Recovery deviations: the directory is opened for synchronous I/O instead
+    of waiting on a private event, and OutputCapacity bounds the record
+    writes (the original trusts the caller-sized buffer and copies the name
+    with an unbounded NUL scan).
 
 Arguments:
     Path - directory path to enumerate.
     Output - optional destination for the fixed-width records.
-    Bytes, Count - optional result counts, zeroed before the query.
+    OutputCapacity - bytes available at Output; ignored when Output is NULL.
+    Bytes, Count - optional result counts, written only on success.
 
 Return Value:
-    Directory query status; STATUS_NO_MORE_FILES is normalized to success.
+    STATUS_SUCCESS, STATUS_BUFFER_OVERFLOW, or the open/query status.
+
+IRQL:
+    PASSIVE_LEVEL.
 --*/
 NTSTATUS
 MmoFixedUefiEnumerate_0040eaa8(const WCHAR *Path,
                                PVOID Output,
+                               ULONG OutputCapacity,
                                PULONG Bytes,
                                PULONG Count)
 {
     HANDLE Handle;
     IO_STATUS_BLOCK IoStatus;
     MMO_FILE_BOTH_DIRECTORY_INFORMATION *Entries;
+    MMO_FILE_BOTH_DIRECTORY_INFORMATION *Entry;
+    UCHAR *Record = (UCHAR *)Output;
     ULONG RecordCount = 0, OutputBytes = 0, Offset = 0;
+    ULONG NameChars;
     NTSTATUS Status;
 
-    if (Bytes != NULL)
-    {
-        *Bytes = 0;
-    }
-    if (Count != NULL)
-    {
-        *Count = 0;
-    }
-    Status = MmoFileOpen(Path, MMO_FILE_ACCESS_READ, MMO_FILE_SHARE_READ, MMO_FILE_OPEN,
-                         MMO_FILE_SYNCHRONOUS_IO_NONALERT, &Handle);
+    Status = MmoFileOpenWithAttributes(Path, MMO_FILE_ACCESS_READ, MMO_FILE_ATTRIBUTE_DIRECTORY,
+                                       MMO_FILE_SHARE_READ, MMO_FILE_OPEN,
+                                       MMO_FILE_DIRECTORY_FILE | MMO_FILE_SYNCHRONOUS_IO_NONALERT,
+                                       &Handle);
     if (!NT_SUCCESS(Status))
     {
         return Status;
     }
+
     Entries = (MMO_FILE_BOTH_DIRECTORY_INFORMATION *)ExAllocatePoolWithTag(
         NonPagedPool, MMO_FILE_ENUM_BUFFER_BYTES, 'fomM');
     if (Entries == NULL)
@@ -686,51 +723,61 @@ MmoFixedUefiEnumerate_0040eaa8(const WCHAR *Path,
         return STATUS_NO_MEMORY;
     }
     RtlZeroMemory(Entries, MMO_FILE_ENUM_BUFFER_BYTES);
+
     Status = ZwQueryDirectoryFile(Handle, NULL, NULL, NULL, &IoStatus, Entries,
                                   MMO_FILE_ENUM_BUFFER_BYTES, MMO_FILE_INFO_BOTH_DIRECTORY, FALSE,
-                                  NULL, TRUE);
-    if ((ULONG)Status == 0x80000006UL)
+                                  NULL, FALSE);
+    if (!NT_SUCCESS(Status))
     {
-        Status = STATUS_SUCCESS;
+        goto Exit;
     }
-    if (NT_SUCCESS(Status))
+
+    for (;;)
     {
-        for (;;)
+        Entry = (MMO_FILE_BOTH_DIRECTORY_INFORMATION *)((UCHAR *)Entries + Offset);
+        OutputBytes += MMO_FILE_ENUM_RECORD_BYTES;
+        ++RecordCount;
+
+        if (Output != NULL)
         {
-            MMO_FILE_BOTH_DIRECTORY_INFORMATION *Entry =
-                (MMO_FILE_BOTH_DIRECTORY_INFORMATION *)((UCHAR *)Entries + Offset);
-            /* Wire record: 0x12c name bytes, file size ULONG, attributes ULONG. */
-            ULONG RecordOffset = RecordCount * MMO_FILE_ENUM_RECORD_BYTES;
-            ULONG NameBytes = Entry->FileNameLength < MMO_FILE_ENUM_NAME_BYTES
-                                  ? Entry->FileNameLength
-                                  : MMO_FILE_ENUM_NAME_BYTES;
-            if (Output != NULL)
+            NameChars = Entry->FileNameLength / sizeof(WCHAR);
+            if (NameChars >= MMO_FILE_ENUM_NAME_CHARS ||
+                OutputBytes > OutputCapacity)
             {
-                UCHAR *Record = (UCHAR *)Output + RecordOffset;
-                RtlCopyMemory(Record, Entry->FileName, NameBytes);
-                *(WCHAR *)(Record + NameBytes) = L'\0';
-                RtlCopyMemory(Record + MMO_FILE_ENUM_NAME_BYTES, &Entry->EndOfFile, sizeof(ULONG));
-                RtlCopyMemory(Record + MMO_FILE_ENUM_NAME_BYTES + sizeof(ULONG),
-                              &Entry->FileAttributes, sizeof(ULONG));
+                Status = MMO_FILE_BUFFER_OVERFLOW;
+                goto Exit;
             }
-            ++RecordCount;
-            OutputBytes += MMO_FILE_ENUM_RECORD_BYTES;
-            if (Entry->NextEntryOffset == 0 ||
-                OutputBytes + MMO_FILE_ENUM_RECORD_BYTES > MMO_FILE_ENUM_BUFFER_BYTES)
-            {
-                break;
-            }
-            Offset += Entry->NextEntryOffset;
+            RtlCopyMemory(Record, Entry->FileName, NameChars * sizeof(WCHAR));
+            ((WCHAR *)Record)[NameChars] = L'\0';
+            /* Low ULONG of EndOfFile (little-endian), as the original stores it. */
+            RtlCopyMemory(Record + MMO_FILE_ENUM_NAME_BYTES, &Entry->EndOfFile, sizeof(ULONG));
+            RtlCopyMemory(Record + MMO_FILE_ENUM_NAME_BYTES + sizeof(ULONG),
+                          &Entry->FileAttributes, sizeof(ULONG));
+            Record += MMO_FILE_ENUM_RECORD_BYTES;
         }
-        if (Bytes != NULL)
+
+        if (Entry->NextEntryOffset == 0)
         {
-            *Bytes = OutputBytes;
+            break;
         }
-        if (Count != NULL)
+        Offset += Entry->NextEntryOffset;
+        if (Offset >= MMO_FILE_ENUM_BUFFER_BYTES - MMO_FILE_BOTH_DIRECTORY_NAME_OFFSET)
         {
-            *Count = RecordCount;
+            /* Defensive: a malformed chain cannot walk past the query buffer. */
+            break;
         }
     }
+
+    if (Bytes != NULL)
+    {
+        *Bytes = OutputBytes;
+    }
+    if (Count != NULL)
+    {
+        *Count = RecordCount;
+    }
+
+Exit:
     ExFreePoolWithTag(Entries, 'fomM');
     ZwClose(Handle);
     return Status;
@@ -790,33 +837,33 @@ MmoFixedMemoryOperation_00403bd0(WDFDEVICE Device,
     }
     else
     {
+        /*
+         * DiagCSI path (0x00403d98). The first 0x30 bytes are the same transport
+         * envelope the HAL uses for SCM: four reserved words, then 64-bit
+         * native virtual addresses and sizes of the 0x58-byte command at +0x40
+         * and the 0x20-byte response at +0x98. The command itself carries the
+         * buffer's 32-bit physical address widened to 64 bits.
+         */
         WDF_MEMORY_DESCRIPTOR InputDescriptor, OutputDescriptor;
+        UCHAR *Wire = (UCHAR *)Packet;
         ULONG *Response = Packet + 0x26;
-        ULONG InputPhysical = 0, OutputPhysical = 0;
+        ULONGLONG Field;
 
         RtlZeroMemory(Packet, 0xb8);
-        Status = MmoHalPhysical32(Packet + 0x10, &InputPhysical);
-        if (NT_SUCCESS(Status))
-        {
-            Status = MmoHalPhysical32(Packet + 0x26, &OutputPhysical);
-        }
-        if (!NT_SUCCESS(Status))
-        {
-            return Status;
-        }
-        Packet[4] = InputPhysical;
-        Packet[5] = 0;
+        Field = (ULONGLONG)(ULONG_PTR)(Packet + 0x10);
+        RtlCopyMemory(Wire + 0x10, &Field, sizeof(Field));
         Packet[6] = 0x58;
-        Packet[8] = OutputPhysical;
-        Packet[9] = 0;
+        Field = (ULONGLONG)(ULONG_PTR)Response;
+        RtlCopyMemory(Wire + 0x20, &Field, sizeof(Field));
         Packet[10] = 0x20;
         Packet[0x10] = MMO_MEMORY_DIAG_IOCTL;
         Packet[0x11] = 0x22;
         Packet[0x12] = Physical;
         Packet[0x13] = 0;
         Packet[0x14] = Bytes;
-        WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&InputDescriptor, Packet + 0x0c, 0x10);
-        WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&OutputDescriptor, Packet, 0x30);
+        Packet[0x15] = 0;
+        WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&InputDescriptor, Packet, 0x30);
+        WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&OutputDescriptor, Packet + 0x0c, 0x10);
         Status = MmoDiagCsiSendIoctl_004134e0(Device, &InputDescriptor, &OutputDescriptor);
         if (NT_SUCCESS(Status) &&
             (Response[0] != 1 || Response[1] != 0 || Response[2] != 0 || Response[3] != 0))
@@ -983,10 +1030,7 @@ MmoFixedRegistryDispatch_0041134c(WDFDEVICE Device,
     {
     case 0:
     case 1:
-        if (Bytes != sizeof(ULONG))
-        {
-            return MMO_FILE_INVALID_PARAMETER;
-        }
+        /* The parent keys are created before the DWORD size is validated. */
         (void)RtlCreateRegistryKey(0, L"\\Registry\\Machine\\Software\\Microsoft");
         (void)RtlCreateRegistryKey(0, L"\\Registry\\Machine\\Software\\Microsoft\\Cellular");
         (void)RtlCreateRegistryKey(
@@ -1000,6 +1044,10 @@ MmoFixedRegistryDispatch_0041134c(WDFDEVICE Device,
             L"\\Registry\\Machine\\Software\\Microsoft\\Cellular\\MVSettings\\IMSISpecific\\Default\\CellUX";
         Name = Action == 0 ? L"HideAPN" : L"HideMMSAPN";
         Type = 4;
+        if (Bytes != sizeof(ULONG))
+        {
+            return MMO_FILE_INVALID_PARAMETER;
+        }
         break;
     case 2:
     case 3:
@@ -1017,34 +1065,66 @@ MmoFixedRegistryDispatch_0041134c(WDFDEVICE Device,
     return Status;
 }
 
+/*++
+Routine Description:
+    Writes one REG_DWORD under the QCCDI service Parameters key using the
+    same WdfRegistryCreateKey(KEY_READ | KEY_WRITE) / AssignULong / Close
+    sequence as 0x00406f50 and 0x004071d8 (the original inlines it in both).
+    Failures are ignored by both callers, so this helper returns nothing.
+
+IRQL:
+    PASSIVE_LEVEL.
+--*/
+VOID
+MmoWriteQccdiParameter(const WCHAR *ValueName,
+                           ULONG Value)
+{
+    UNICODE_STRING KeyPath, Name;
+    WDFKEY Key;
+
+    RtlInitUnicodeString(
+        &KeyPath, L"\\Registry\\Machine\\SYSTEM\\ControlSet001\\services\\QCCDI\\Parameters");
+    if (NT_SUCCESS(WdfRegistryCreateKey(NULL, &KeyPath, MMO_QCCDI_KEY_ACCESS, 0, NULL,
+                                        WDF_NO_OBJECT_ATTRIBUTES, &Key)))
+    {
+        RtlInitUnicodeString(&Name, ValueName);
+        (void)WdfRegistryAssignULong(Key, &Name, Value);
+        WdfRegistryClose(Key);
+    }
+}
+
+/*++
+Routine Description:
+    Issues secure call 0xf0000037 (0x004071d8). On success it clears
+    SkipEbootFuseStatus and CrashDumpDbgFlags; the registry writes are best
+    effort and never change the returned secure-call status.
+
+Arguments:
+    Device - device with initialized HAL state.
+    Input, Output - unused.
+
+Return Value:
+    Completion status of the secure call.
+
+IRQL:
+    PASSIVE_LEVEL.
+--*/
 NTSTATUS
 MmoFixedDeviceRegistry_004071d8(WDFDEVICE Device,
                                 PVOID Input,
                                 PVOID Output)
 {
     ULONG Primary;
-    ULONG Zero = 0;
     NTSTATUS Status;
     UNREFERENCED_PARAMETER(Input);
     UNREFERENCED_PARAMETER(Output);
 
     Primary = MmoHalInvokeRaw(Device, 0xf0000037, 0, 0, 0, 0, 0);
     Status = MmoHalComplete(Primary, 1);
-    if (!NT_SUCCESS(Status))
+    if (NT_SUCCESS(Status))
     {
-        return Status;
+        MmoWriteQccdiParameter(L"SkipEbootFuseStatus", 0);
+        MmoWriteQccdiParameter(L"CrashDumpDbgFlags", 0);
     }
-
-    (void)RtlCreateRegistryKey(
-        0, L"\\Registry\\Machine\\SYSTEM\\ControlSet001\\services\\QCCDI\\Parameters");
-    Status = RtlWriteRegistryValue(
-        0, L"\\Registry\\Machine\\SYSTEM\\ControlSet001\\services\\QCCDI\\Parameters",
-        L"SkipEbootFuseStatus", 4, &Zero, sizeof(Zero));
-    if (!NT_SUCCESS(Status))
-    {
-        return Status;
-    }
-    return RtlWriteRegistryValue(
-        0, L"\\Registry\\Machine\\SYSTEM\\ControlSet001\\services\\QCCDI\\Parameters",
-        L"CrashDumpDbgFlags", 4, &Zero, sizeof(Zero));
+    return Status;
 }

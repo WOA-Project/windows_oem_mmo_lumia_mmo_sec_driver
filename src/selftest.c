@@ -11,6 +11,7 @@ MmoFixedSimlock_004080b4(WDFDEVICE Device,
                          PVOID Input,
                          PVOID Output);
 
+/* 0x0041205c: allocate the selftest context and clear both flag groups. */
 NTSTATUS
 MmoInitializeSelftest_0041205c(WDFDEVICE Device)
 {
@@ -27,6 +28,7 @@ MmoInitializeSelftest_0041205c(WDFDEVICE Device)
     return Status;
 }
 
+/* 0x00412214: OR flags into group 0 (initialization) or 1 (simlock). */
 VOID
 MmoSetSelftestFlags_00412214(WDFDEVICE Device,
                              ULONG Group,
@@ -39,6 +41,7 @@ MmoSetSelftestFlags_00412214(WDFDEVICE Device,
     }
 }
 
+/* Fixed-command alias of the 0x00405e40 initialization sequence. */
 VOID
 MmoFixedSelftestInitialize_00405e40(WDFDEVICE Device)
 {

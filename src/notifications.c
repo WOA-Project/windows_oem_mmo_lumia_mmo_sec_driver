@@ -4,6 +4,11 @@
  * User event registration for the fixed 12-byte notification request. The
  * three slots are protected as a unit; stored PKEVENT values own references
  * and are released both on unregister and WDF context cleanup.
+ *
+ * Recovery deviations: the original (0x004124e4..0x004129e0) has no lock and
+ * no cleanup callback. The wait lock serializes the IOCTL work item against
+ * the notifier, and the cleanup callback releases event references that the
+ * original leaked when the device was removed with registrations active.
  */
 static VOID
 MmoNotificationCleanup(WDFOBJECT Object)
@@ -206,7 +211,8 @@ MmoNotifyEvents_004129e0(WDFDEVICE Device)
     {
         if (Context->Handles[Index] && Context->Events[Index])
         {
-            KeSetEvent(Context->Events[Index], IO_NO_INCREMENT, FALSE);
+            /* 0x004129e0 signals with priority increment 1 (EVENT_INCREMENT). */
+            KeSetEvent(Context->Events[Index], EVENT_INCREMENT, FALSE);
         }
         Context->Values[Index] = 0;
     }

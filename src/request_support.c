@@ -25,6 +25,7 @@ MmoRequestPowerInitialize_00411010(WDFDEVICE Device)
     return Status;
 }
 
+/* 0x004110a8: platform policy toggles whether requests gate SSM power. */
 NTSTATUS
 MmoRequestPowerSetEnabled_004110a8(WDFDEVICE Device,
                                    UCHAR Enabled)
@@ -61,12 +62,14 @@ MmoRequestPowerChange(WDFDEVICE Device,
     return Status;
 }
 
+/* 0x004111c0: request SSM power-on (IOCTL 0xc3514094, words {0, 1}). */
 NTSTATUS
 MmoRequestEnter_004111c0(WDFDEVICE Device)
 {
     return MmoRequestPowerChange(Device, 1);
 }
 
+/* 0x00411240: release SSM power (words {0, 0}); failures are only logged. */
 VOID
 MmoRequestLeave_00411240(WDFDEVICE Device)
 {

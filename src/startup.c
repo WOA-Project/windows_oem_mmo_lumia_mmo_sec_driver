@@ -73,6 +73,7 @@ MmoInitializePlatformMode_00410ef0(WDFDEVICE Device)
     return Status;
 }
 
+/* 0x00411498: read HKLM\Software\OEM\MMO\NPETSEC\DisableSsm (KEY_READ). */
 NTSTATUS
 MmoReadDisableSsm_00411498(UCHAR *Disabled)
 {
@@ -95,6 +96,7 @@ MmoReadDisableSsm_00411498(UCHAR *Disabled)
     return Status;
 }
 
+/* 0x004086fc: PA_OTP command 0x1b provisioning with a 0xa0-byte data buffer. */
 NTSTATUS
 MmoProvisionSsm_004086fc(WDFDEVICE Device)
 {
@@ -146,6 +148,7 @@ cleanup:
     return Status;
 }
 
+/* 0x00405ef4: optional provisioning, then the initial SSM state transition. */
 VOID
 MmoInitializeSsmPolicy_00405ef4(WDFDEVICE Device)
 {
@@ -179,6 +182,11 @@ MmoInitializeSsmPolicy_00405ef4(WDFDEVICE Device)
     }
 }
 
+/*
+ * 0x00405e40: backing, platform mode, backend startup and SSM policy. The
+ * original also calls 0x004101c8 (deletes the startup logs when Debug is 0)
+ * and 0x004103b4 (debug dumps); both belong to the omitted file logging.
+ */
 VOID
 MmoCompleteInitialization_00405e40(WDFDEVICE Device)
 {

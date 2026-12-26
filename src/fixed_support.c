@@ -116,17 +116,21 @@ MmoBackendInitialize_0040eea4(WDFDEVICE Device)
     }
 
     RtlZeroMemory(Context, sizeof(*Context));
-    FirstStatus = MmoFixedFileServiceInstall_0040f134((WCHAR *)Context->Bytes, Context,
-                                                      L"\\DosDevices\\C:\\DPP", L"DPP");
+    FirstStatus = MmoFixedFileServiceInstall_0040f134(
+        (WCHAR *)(Context->Bytes + MMO_FILE_SERVICES_DPP_PATH), Context, L"\\DosDevices\\C:\\DPP",
+        L"DPP");
     if (NT_SUCCESS(FirstStatus))
     {
-        Context->Bytes[0x208] = 1;
+        Context->Bytes[MMO_FILE_SERVICES_DPP_READY] = 1;
     }
-    Status = MmoFixedFileServiceInstall_0040f134((WCHAR *)(Context->Bytes + 0x208), Context,
-                                                 L"\\DosDevices\\C:\\EFIESP", L"EFIESP");
+
+    /* Only the EFIESP install status is returned, as in the original. */
+    Status = MmoFixedFileServiceInstall_0040f134(
+        (WCHAR *)(Context->Bytes + MMO_FILE_SERVICES_EFIESP_PATH), Context,
+        L"\\DosDevices\\C:\\EFIESP", L"EFIESP");
     if (NT_SUCCESS(Status))
     {
-        Context->Bytes[0x411] = 1;
+        Context->Bytes[MMO_FILE_SERVICES_EFIESP_READY] = 1;
     }
     return Status;
 }
@@ -140,7 +144,7 @@ MmoBackendInitialize_0040e508(WDFDEVICE Device)
     NTSTATUS Status;
 
     Files = MmoGetFileServicesContext(Device);
-    if (Files == NULL || Files->Bytes[0x410] == 0)
+    if (Files == NULL || Files->Bytes[MMO_FILE_SERVICES_DPP_READY] == 0)
     {
         return (NTSTATUS)0xc0000225;
     }
@@ -305,7 +309,8 @@ MmoCommand_00406dd0(WDFDEVICE Device,
     Status = MmoCommand_00411cb8(Device, NULL, Result, NULL);
     if (NT_SUCCESS(Status))
     {
-        Enabled = (Result[6] & 2) != 0 ? 1 : 0;
+        /* 0x00406dd0 tests bit 1 of the power-state byte at offset 4. */
+        Enabled = (Result[4] & 2) != 0 ? 1 : 0;
         RtlCopyMemory(Output, &Enabled, sizeof(Enabled));
     }
     return Status;
@@ -322,8 +327,9 @@ MmoCommand_00413894(WDFDEVICE Device,
     UNREFERENCED_PARAMETER(Output);
     UNREFERENCED_PARAMETER(Request);
     RtlCopyMemory(&Context->RequestedState, Input, sizeof(Context->RequestedState));
+    /* The evaluation status is only returned; it does not gate the transition. */
     Status = MmoFixedSsmEvaluate_00413cf8(Context);
-    if (NT_SUCCESS(Status) && Context->State == 0 && Context->TimerActive == 0)
+    if (Context->State == 0 && Context->TimerActive == 0)
     {
         Status = MmoFixedSsmTransition_00413988(Context);
         if (NT_SUCCESS(Status))
@@ -460,7 +466,8 @@ MmoCommand_0041392c(WDFDEVICE Device,
     MMO_SSM_STATE_CONTEXT *Context = MmoGetSsmStateContext(Device);
     UNREFERENCED_PARAMETER(Input);
     UNREFERENCED_PARAMETER(Request);
-    RtlCopyMemory(Output, &Context->RequestedState, sizeof(Context->RequestedState));
+    /* Reports the current state (ARM32 context +0x14), not the requested one. */
+    RtlCopyMemory(Output, &Context->State, sizeof(Context->State));
     return STATUS_SUCCESS;
 }
 
@@ -616,69 +623,81 @@ MmoCommand_004071d8(WDFDEVICE Device,
     return MmoFixedDeviceRegistry_004071d8(Device, Input, Output);
 }
 
+/*
+ * DPP file commands (0x0040e610-0x0040e9f4). Each request starts with a
+ * 0x12c-byte relative path (0x96 WCHARs) appended to the DPP volume path held
+ * in the file-service context. Offsets +0x12c/+0x130 carry per-command
+ * arguments and +0x134 carries write data.
+ */
+#define MMO_DPP_REQUEST_ARGUMENT0 0x12c
+#define MMO_DPP_REQUEST_ARGUMENT1 0x130
+#define MMO_DPP_REQUEST_DATA 0x134
+#define MMO_DPP_MINIMUM_FREE_BYTES 0x20000UL
+#define MMO_DPP_DISK_FULL ((NTSTATUS)0xc000007fL)
+
+/*++
+Routine Description:
+    Resolves a DPP request path to an absolute file path.
+
+Return Value:
+    STATUS_INVALID_ADDRESS when the DPP context is missing (recovery guard;
+    the original dereferences it unconditionally), else the path-build status.
+--*/
+static NTSTATUS
+MmoDppBuildPath(WDFDEVICE Device,
+                PVOID Input,
+                WCHAR *Path)
+{
+    MMO_DPP_CONTEXT *Dpp = MmoGetDppContext(Device);
+
+    if (Dpp == NULL || Dpp->FileServices == NULL || Input == NULL)
+    {
+        return STATUS_INVALID_ADDRESS;
+    }
+    return MmoFixedUefiRead_0040ed00(
+        (const WCHAR *)(Dpp->FileServices->Bytes + MMO_FILE_SERVICES_DPP_PATH), Input, NULL, Path);
+}
+
+/* 0x0040e610: query a DPP file size into Output[0]. */
 NTSTATUS
 MmoCommand_0040e610(WDFDEVICE Device,
                     PVOID Input,
                     PVOID Output,
                     WDFREQUEST Request)
 {
-#ifdef MMO_TEST_TYPED_CONTEXTS
-    MMO_FILE_SERVICES_CONTEXT *Context = MmoGetFileServicesContext(Device);
-    NTSTATUS Status;
-    UNREFERENCED_PARAMETER(Request);
-    Status = MmoFixedUefiRead_0040ed00(Device, Context, Input, Output);
-    if (NT_SUCCESS(Status))
-    {
-        Status = MmoFixedUefiQuerySize_0040f5d4(Device, (PULONG)Output);
-    }
-    return Status;
-#else
-    MMO_DPP_CONTEXT *Dpp = MmoGetDppContext(Device);
     WCHAR Path[0x104];
     NTSTATUS Status;
     UNREFERENCED_PARAMETER(Request);
-    if (Dpp == NULL || Dpp->FileServices == NULL || Output == NULL)
+    if (Output == NULL)
     {
         return STATUS_INVALID_ADDRESS;
     }
-    Status = MmoFixedUefiRead_0040ed00((const WCHAR *)Dpp->FileServices->Bytes, Input, NULL, Path);
+    Status = MmoDppBuildPath(Device, Input, Path);
     if (NT_SUCCESS(Status))
     {
         Status = MmoFixedUefiQuerySize_0040f5d4(Path, (PULONG)Output);
     }
     return Status;
-#endif
 }
 
+/* 0x0040e6d8: read Input[+0x130] bytes at offset Input[+0x12c] into Output+4. */
 NTSTATUS
 MmoCommand_0040e6d8(WDFDEVICE Device,
                     PVOID Input,
                     PVOID Output,
                     WDFREQUEST Request)
 {
-#ifdef MMO_TEST_TYPED_CONTEXTS
-    MMO_FILE_SERVICES_CONTEXT *Context = MmoGetFileServicesContext(Device);
-    NTSTATUS Status;
-    UNREFERENCED_PARAMETER(Request);
-    Status = MmoFixedUefiRead_0040ed00(Device, Context, Input, Output);
-    if (NT_SUCCESS(Status))
-    {
-        Status = MmoFixedUefiGetValue_0040f838(Device, Input, (PULONG)Output);
-    }
-    return Status;
-#else
-    MMO_DPP_CONTEXT *Dpp = MmoGetDppContext(Device);
     WCHAR Path[0x104];
     ULONG Offset, Bytes;
     NTSTATUS Status;
     UNREFERENCED_PARAMETER(Request);
-    if (Dpp == NULL || Dpp->FileServices == NULL || Input == NULL || Output == NULL)
+    if (Input == NULL || Output == NULL)
     {
         return STATUS_INVALID_ADDRESS;
     }
-    RtlCopyMemory(&Offset, (UCHAR *)Input + 0x12c, sizeof(Offset));
-    RtlCopyMemory(&Bytes, (UCHAR *)Input + 0x130, sizeof(Bytes));
-    Status = MmoFixedUefiRead_0040ed00((const WCHAR *)Dpp->FileServices->Bytes, Input, NULL, Path);
+    RtlCopyMemory(&Offset, (UCHAR *)Input + MMO_DPP_REQUEST_ARGUMENT0, sizeof(Offset));
+    RtlCopyMemory(&Bytes, (UCHAR *)Input + MMO_DPP_REQUEST_ARGUMENT1, sizeof(Bytes));
+    Status = MmoDppBuildPath(Device, Input, Path);
     if (NT_SUCCESS(Status))
     {
         Status =
@@ -689,172 +708,129 @@ MmoCommand_0040e6d8(WDFDEVICE Device,
         RtlCopyMemory(Output, &Bytes, sizeof(Bytes));
     }
     return Status;
-#endif
 }
 
+/*++
+Routine Description:
+    0x0040e780: writes a DPP file. The volume must report more than 0x20000
+    free bytes (else STATUS_DISK_FULL), intermediate directories are created,
+    and Input[+0x130] bytes from Input[+0x134] are written with the mode in
+    Input[+0x12c]. The IOCTL has no output buffer.
+--*/
 NTSTATUS
 MmoCommand_0040e780(WDFDEVICE Device,
                     PVOID Input,
                     PVOID Output,
                     WDFREQUEST Request)
 {
-#ifdef MMO_TEST_TYPED_CONTEXTS
-    ULONG State = 0;
-    NTSTATUS Status;
-    MMO_FILE_SERVICES_CONTEXT *Context = MmoGetFileServicesContext(Device);
-    UNREFERENCED_PARAMETER(Request);
-    Status = MmoFixedUefiQueryState_0040fbf0(Device, &State);
-    if (NT_SUCCESS(Status))
-    {
-        Status = MmoFixedUefiCheckState_0040ed74(Device, Input);
-    }
-    if (NT_SUCCESS(Status))
-    {
-        Status = MmoFixedUefiRead_0040ed00(Device, Context, Input, Output);
-    }
-    if (NT_SUCCESS(Status))
-    {
-        RtlCopyMemory(Output, &State, sizeof(State));
-    }
-    return Status;
-#else
-    ULONG State = 0;
-    ULONG Mode, Bytes;
-    NTSTATUS Status;
     MMO_DPP_CONTEXT *Dpp = MmoGetDppContext(Device);
+    const WCHAR *Base;
     WCHAR Path[0x104];
+    ULONG FreeBytes = 0, Mode, Bytes;
+    NTSTATUS Status;
+    UNREFERENCED_PARAMETER(Output);
     UNREFERENCED_PARAMETER(Request);
-    if (Dpp == NULL || Dpp->FileServices == NULL || Input == NULL || Output == NULL)
+    if (Dpp == NULL || Dpp->FileServices == NULL || Input == NULL)
     {
         return STATUS_INVALID_ADDRESS;
     }
-    Status = MmoFixedUefiQueryState_0040fbf0((const WCHAR *)Dpp->FileServices->Bytes, &State);
-    if (NT_SUCCESS(Status) && State > 0x20000)
+    Base = (const WCHAR *)(Dpp->FileServices->Bytes + MMO_FILE_SERVICES_DPP_PATH);
+    Status = MmoFixedUefiQueryState_0040fbf0(Base, &FreeBytes);
+    if (NT_SUCCESS(Status) && FreeBytes <= MMO_DPP_MINIMUM_FREE_BYTES)
     {
-        Status = (NTSTATUS)0xc000000dL;
+        Status = MMO_DPP_DISK_FULL;
     }
     if (NT_SUCCESS(Status))
     {
-        Status = MmoFixedUefiCheckState_0040ed74((const WCHAR *)Dpp->FileServices->Bytes, Input);
+        Status = MmoFixedUefiCheckState_0040ed74(Base, Input);
     }
     if (NT_SUCCESS(Status))
     {
-        Status =
-            MmoFixedUefiRead_0040ed00((const WCHAR *)Dpp->FileServices->Bytes, Input, NULL, Path);
+        Status = MmoFixedUefiRead_0040ed00(Base, Input, NULL, Path);
     }
     if (NT_SUCCESS(Status))
     {
-        RtlCopyMemory(&Mode, (UCHAR *)Input + 0x12c, sizeof(Mode));
-        RtlCopyMemory(&Bytes, (UCHAR *)Input + 0x130, sizeof(Bytes));
-        Status = MmoFixedUefiWrite_0040f978(Path, Bytes, (UCHAR *)Input + 0x134, Mode);
-    }
-    if (NT_SUCCESS(Status))
-    {
-        RtlCopyMemory(Output, &State, sizeof(State));
+        RtlCopyMemory(&Mode, (UCHAR *)Input + MMO_DPP_REQUEST_ARGUMENT0, sizeof(Mode));
+        RtlCopyMemory(&Bytes, (UCHAR *)Input + MMO_DPP_REQUEST_ARGUMENT1, sizeof(Bytes));
+        Status = MmoFixedUefiWrite_0040f978(Path, Bytes, (UCHAR *)Input + MMO_DPP_REQUEST_DATA,
+                                            Mode);
     }
     return Status;
-#endif
 }
 
+/* 0x0040e890: delete a DPP file. */
 NTSTATUS
 MmoCommand_0040e890(WDFDEVICE Device,
                     PVOID Input,
                     PVOID Output,
                     WDFREQUEST Request)
 {
-#ifdef MMO_TEST_TYPED_CONTEXTS
-    MMO_FILE_SERVICES_CONTEXT *Context = MmoGetFileServicesContext(Device);
-    NTSTATUS Status;
-    UNREFERENCED_PARAMETER(Request);
-    Status = MmoFixedUefiRead_0040ed00(Device, Context, Input, Output);
-    if (NT_SUCCESS(Status))
-    {
-        Status = MmoFixedUefiDelete_0040fab4(Device, Context, Input, Output);
-    }
-    return Status;
-#else
-    MMO_DPP_CONTEXT *Dpp = MmoGetDppContext(Device);
     WCHAR Path[0x104];
     NTSTATUS Status;
     UNREFERENCED_PARAMETER(Request);
     UNREFERENCED_PARAMETER(Output);
-    if (Dpp == NULL || Dpp->FileServices == NULL)
-    {
-        return STATUS_INVALID_ADDRESS;
-    }
-    Status = MmoFixedUefiRead_0040ed00((const WCHAR *)Dpp->FileServices->Bytes, Input, NULL, Path);
+    Status = MmoDppBuildPath(Device, Input, Path);
     if (NT_SUCCESS(Status))
     {
         Status = MmoFixedUefiDelete_0040fab4(Path);
     }
     return Status;
-#endif
 }
 
+/* 0x0040e928: report the byte size of a DPP directory listing in Output[0]. */
 NTSTATUS
 MmoCommand_0040e928(WDFDEVICE Device,
                     PVOID Input,
                     PVOID Output,
                     WDFREQUEST Request)
 {
-#ifdef MMO_TEST_TYPED_CONTEXTS
-    MMO_FILE_SERVICES_CONTEXT *Context = MmoGetFileServicesContext(Device);
-    UNREFERENCED_PARAMETER(Request);
-    return MmoFixedUefiEnumerate_0040eaa8(Device, Context, Input, Output);
-#else
-    MMO_DPP_CONTEXT *Dpp = MmoGetDppContext(Device);
     WCHAR Path[0x104];
     ULONG Bytes = 0;
     NTSTATUS Status;
     UNREFERENCED_PARAMETER(Request);
-    if (Dpp == NULL || Dpp->FileServices == NULL || Output == NULL)
+    if (Output == NULL)
     {
         return STATUS_INVALID_ADDRESS;
     }
-    Status = MmoFixedUefiRead_0040ed00((const WCHAR *)Dpp->FileServices->Bytes, Input, NULL, Path);
+    Status = MmoDppBuildPath(Device, Input, Path);
     if (NT_SUCCESS(Status))
     {
-        Status = MmoFixedUefiEnumerate_0040eaa8(Path, NULL, &Bytes, NULL);
+        Status = MmoFixedUefiEnumerate_0040eaa8(Path, NULL, 0, &Bytes, NULL);
     }
     if (NT_SUCCESS(Status))
     {
         RtlCopyMemory(Output, &Bytes, sizeof(Bytes));
     }
     return Status;
-#endif
 }
 
+/*++
+Routine Description:
+    0x0040e9f4: lists a DPP directory. Output receives the byte count and
+    record count followed by the 0x134-byte records at Output+8. The IOCTL
+    route sizes the output as Input[+0x12c] + 8, so Input[+0x12c] bounds the
+    record area (recovery guard; the original writes records unbounded).
+--*/
 NTSTATUS
 MmoCommand_0040e9f4(WDFDEVICE Device,
                     PVOID Input,
                     PVOID Output,
                     WDFREQUEST Request)
 {
-#ifdef MMO_TEST_TYPED_CONTEXTS
-    MMO_FILE_SERVICES_CONTEXT *Context = MmoGetFileServicesContext(Device);
-    NTSTATUS Status;
-    UNREFERENCED_PARAMETER(Request);
-    Status = MmoFixedUefiRead_0040ed00(Device, Context, Input, Output);
-    if (NT_SUCCESS(Status))
-    {
-        Status = MmoFixedUefiWrite_0040f978(Device, Context, Input, Output);
-    }
-    return Status;
-#else
-    MMO_DPP_CONTEXT *Dpp = MmoGetDppContext(Device);
     WCHAR Path[0x104];
-    ULONG Bytes = 0, Count = 0;
+    ULONG Capacity, Bytes = 0, Count = 0;
     NTSTATUS Status;
     UNREFERENCED_PARAMETER(Request);
-    if (Dpp == NULL || Dpp->FileServices == NULL || Input == NULL || Output == NULL)
+    if (Input == NULL || Output == NULL)
     {
         return STATUS_INVALID_ADDRESS;
     }
-    Status = MmoFixedUefiRead_0040ed00((const WCHAR *)Dpp->FileServices->Bytes, Input, NULL, Path);
+    RtlCopyMemory(&Capacity, (UCHAR *)Input + MMO_DPP_REQUEST_ARGUMENT0, sizeof(Capacity));
+    Status = MmoDppBuildPath(Device, Input, Path);
     if (NT_SUCCESS(Status))
     {
-        Status = MmoFixedUefiEnumerate_0040eaa8(Path, (UCHAR *)Input + sizeof(ULONG) * 2, &Bytes,
-                                                &Count);
+        Status = MmoFixedUefiEnumerate_0040eaa8(Path, (UCHAR *)Output + sizeof(ULONG) * 2,
+                                                Capacity, &Bytes, &Count);
     }
     if (NT_SUCCESS(Status))
     {
@@ -862,5 +838,4 @@ MmoCommand_0040e9f4(WDFDEVICE Device,
         RtlCopyMemory((UCHAR *)Output + sizeof(ULONG), &Count, sizeof(Count));
     }
     return Status;
-#endif
 }

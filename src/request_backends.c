@@ -454,6 +454,7 @@ BACKEND(00408f84,
         LabelExtended)
 #undef BACKEND
 
+/* 0x004040e0: report whether the SCM handshake has completed. */
 NTSTATUS
 MmoRequestBackend_004040e0(WDFDEVICE Device,
                            UCHAR *Value)
